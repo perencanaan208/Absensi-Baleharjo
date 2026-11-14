@@ -2262,6 +2262,7 @@ async function bukaDetailPegawai(id) {
   DETAIL.tahun = waktu.tahun;
   DETAIL.aktif = new Set(URUTAN_STATUS);
   DETAIL.dipilih = null;
+  DETAIL.fotoPesan = ""; DETAIL.fotoPesanGalat = false; DETAIL.fotoSibuk = false;
   const modal = document.getElementById("modalDetailPegawai");
   modal.classList.remove("hidden");
   modal.classList.add("flex");
@@ -2408,6 +2409,40 @@ function renderPanelHariDetail(h) {
     </div>`;
 }
 
+// Simpan foto langsung dari layar detail (tanpa lewat form Edit).
+async function ubahFotoDetail(event) {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  const p = DETAIL.pegawai;
+  if (!file || !p) return;
+  DETAIL.fotoPesan = ""; DETAIL.fotoPesanGalat = false;
+  if (!file.type.startsWith("image/")) {
+    DETAIL.fotoPesan = "File bukan gambar (JPG/PNG)."; DETAIL.fotoPesanGalat = true;
+    return renderDetailPegawai();
+  }
+  DETAIL.fotoSibuk = true; renderDetailPegawai();
+  try {
+    const foto = await kecilkanFoto(await blobUrlToDataUrl(file));
+    await api.ubahPegawai({ id: p.id, nama: p.nama, nip: p.nip || "", jabatan: p.jabatan || "", foto }, TOKEN);
+    // Ambil ulang dari server untuk memastikan benar-benar tersimpan.
+    const res = await api.getPegawaiAdmin(TOKEN);
+    const baru = (res.pegawaiList || []).find(x => x.id === p.id);
+    if (baru && baru.foto) {
+      DAFTAR_PEGAWAI_DASH = DAFTAR_PEGAWAI_DASH.map(x => x.id === p.id ? { ...x, foto: baru.foto } : x);
+      DETAIL.pegawai = { ...p, foto: baru.foto };
+      DETAIL.fotoPesan = "Foto tersimpan."; 
+    } else {
+      DETAIL.fotoPesan = "Foto belum tersimpan di server. Pastikan kode Apps Script versi baru (kode_gs.gs) sudah di-deploy ulang sebagai versi baru, lalu coba lagi.";
+      DETAIL.fotoPesanGalat = true;
+    }
+  } catch (e) {
+    DETAIL.fotoPesan = "Gagal menyimpan foto: " + escapeHtml(e.message || "");
+    DETAIL.fotoPesanGalat = true;
+  }
+  DETAIL.fotoSibuk = false;
+  renderDetailPegawai();
+}
+
 function renderDetailPegawai() {
   const modal = document.getElementById("modalDetailPegawai");
   const p = DETAIL.pegawai;
@@ -2509,6 +2544,9 @@ function renderDetailPegawai() {
         <h3 class="mt-5 font-display text-2xl font-semibold" style="color:var(--ijo-tua)">${escapeHtml(p.nama)}</h3>
         <p class="mt-1 text-sm font-medium" style="color:var(--emas-padi)">${escapeHtml(p.jabatan || "—")}</p>
         <p class="mt-0.5 font-mono text-xs" style="color:var(--tinta-lembut)">${escapeHtml(p.nip || "tanpa NIP")}</p>
+        <button type="button" onclick="document.getElementById('inputFotoDetail').click()" ${DETAIL.fotoSibuk ? "disabled" : ""} class="mt-3 rounded-lg px-3 py-1.5 text-xs font-medium" style="border:1px solid var(--ijo); color:var(--ijo); background:white">${DETAIL.fotoSibuk ? "Menyimpan foto…" : (p.foto ? "📷 Ganti foto" : "📷 Tambah foto")}</button>
+        <input type="file" id="inputFotoDetail" accept="image/*" class="hidden" onchange="ubahFotoDetail(event)">
+        ${DETAIL.fotoPesan ? `<p class="mt-2 max-w-[280px] text-xs" style="color:${DETAIL.fotoPesanGalat ? "var(--merah-jaga)" : "var(--ijo)"}">${DETAIL.fotoPesan}</p>` : ""}
         ${ringkasan}
       </aside>
 
