@@ -2239,13 +2239,14 @@ function cetakLaporanBulanan() {
 const JENIS_STATUS = {
   hadir:      { label: "Hadir",        warna: "#2C6B4E", teks: "#FFFFFF" },
   terlambat:  { label: "Terlambat",    warna: "#E0A526", teks: "#17352A" },
+  pulang_awal:{ label: "Pulang Awal",  warna: "#C2548B", teks: "#FFFFFF" },
   sakit:      { label: "Ijin Sakit",   warna: "#7B5EA7", teks: "#FFFFFF" },
   dinas_luar: { label: "Dinas Luar",   warna: "#2F6DA3", teks: "#FFFFFF" },
   lainnya:    { label: "Ijin Lainnya", warna: "#5E8F96", teks: "#FFFFFF" },
   alpa:       { label: "Alpa",         warna: "#B4432F", teks: "#FFFFFF" },
   libur:      { label: "Libur",        warna: "#CFC7AE", teks: "#17352A" },
 };
-const URUTAN_STATUS = ["hadir", "terlambat", "sakit", "dinas_luar", "lainnya", "alpa", "libur"];
+const URUTAN_STATUS = ["hadir", "terlambat", "pulang_awal", "sakit", "dinas_luar", "lainnya", "alpa", "libur"];
 const NAMA_HARI_SINGKAT = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
 const NAMA_HARI_PANJANG = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 
@@ -2345,7 +2346,15 @@ function hitungDataBulanDetail() {
     } else if (hariKerja && tanggal < hariIni) {
       status = "alpa";
     }
-    hari.push({ d, tanggal, hariIndex, hariKerja, status, rec, lib, kelompok, ketWaktu, hariIni: tanggal === hariIni });
+    let pulangAwal = null;
+    if (rec && rec.pulang && !rec.ijin && kelompok) {
+      try {
+        const [jam, menit] = rec.pulang.jam.split(":").map(Number);
+        const ketP = hitungKeteranganWaktu(kelompok, "pulang", { jam, menit });
+        if (ketP && ketP.tipe === "mendahului") pulangAwal = ketP;
+      } catch (e) {}
+    }
+    hari.push({ d, tanggal, hariIndex, hariKerja, status, rec, lib, kelompok, ketWaktu, pulangAwal, hariIni: tanggal === hariIni });
   }
   return hari;
 }
@@ -2403,7 +2412,10 @@ function renderPanelHariDetail(h) {
     <div class="mt-4 rounded-2xl p-4" style="background:white; border:1px solid var(--kertas-gelap)">
       <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
         <p class="font-display font-semibold" style="color:var(--ijo-tua)">${tgl}</p>
-        ${s ? `<span class="rounded-full px-3 py-1 text-xs font-semibold" style="background:${s.warna}; color:${s.teks}">${s.label}</span>` : ""}
+        <span class="flex flex-wrap gap-1.5">
+          ${s ? `<span class="rounded-full px-3 py-1 text-xs font-semibold" style="background:${s.warna}; color:${s.teks}">${s.label}</span>` : ""}
+          ${h.pulangAwal ? `<span class="rounded-full px-3 py-1 text-xs font-semibold" style="background:${JENIS_STATUS.pulang_awal.warna}; color:#fff">Pulang awal ${h.pulangAwal.menit} menit</span>` : ""}
+        </span>
       </div>
       ${baris.join("")}
     </div>`;
@@ -2462,7 +2474,7 @@ function renderDetailPegawai() {
   } else {
     const hari = hitungDataBulanDetail();
     const hitung = {}; URUTAN_STATUS.forEach(k => hitung[k] = 0);
-    hari.forEach(h => { if (h.status) hitung[h.status]++; });
+    hari.forEach(h => { if (h.status) hitung[h.status]++; if (h.pulangAwal) hitung.pulang_awal++; });
     const totalHariKerja = hari.filter(h => h.hariKerja).length;
     const hadirTotal = hitung.hadir + hitung.terlambat;
     const ijinTotal = hitung.sakit + hitung.dinas_luar + hitung.lainnya;
@@ -2479,9 +2491,10 @@ function renderDetailPegawai() {
         ${kotakRingkas("Hari kerja", totalHariKerja)}
         ${kotakRingkas("Hadir", hadirTotal)}
         ${kotakRingkas("Terlambat", hitung.terlambat, "#B8841A")}
+        ${kotakRingkas("Pulang awal", hitung.pulang_awal, "#C2548B")}
         ${kotakRingkas("Ijin", ijinTotal, "#7B5EA7")}
         ${kotakRingkas("Alpa", hitung.alpa, "var(--merah-jaga)")}
-        ${kotakRingkas("Kehadiran", persen + "%", warnaPersen)}
+        <div class="col-span-2">${kotakRingkas("Kehadiran", persen + "%", warnaPersen)}</div>
       </div>`;
 
     const semuaAktif = DETAIL.aktif.size === URUTAN_STATUS.length;
@@ -2501,16 +2514,20 @@ function renderDetailPegawai() {
     hari.forEach(h => {
       const s = h.status ? JENIS_STATUS[h.status] : null;
       const cocok = s && DETAIL.aktif.has(h.status);
+      const cocokPA = !!h.pulangAwal && DETAIL.aktif.has("pulang_awal");
+      const sPA = JENIS_STATUS.pulang_awal;
       let gaya;
       if (cocok) gaya = `background:${s.warna}; color:${s.teks}`;
+      else if (cocokPA) gaya = `background:${sPA.warna}; color:${sPA.teks}`;
       else if (s) gaya = `background:white; color:var(--tinta-lembut); opacity:.35; border-color:var(--kertas-gelap)`;
       else if (h.hariKerja) gaya = `background:white; color:var(--ijo-tua); border:1px dashed #B9B198`;
       else gaya = `background:rgba(232,225,206,.45); color:var(--tinta-lembut)`;
       if (h.hariIni) gaya += `; box-shadow:0 0 0 2px var(--ijo-tua)`;
       if (DETAIL.dipilih === h.tanggal) gaya += `; outline:3px solid var(--emas-padi); outline-offset:1px`;
-      const tag = cocok ? (h.status === "terlambat" && h.ketWaktu ? `+${h.ketWaktu.menit}m` : (h.status === "libur" && h.lib ? "" : s.label)) : "";
-      sel.push(`<button type="button" class="hariSel" style="${gaya}" onclick="pilihHariDetail('${h.tanggal}')" title="${formatTanggalIndo(h.tanggal)}${s ? " — " + s.label : ""}">
-        ${h.hariKerja ? `<span class="titik"></span>` : ""}${h.d}${tag ? `<span class="tag">${escapeHtml(tag)}</span>` : ""}</button>`);
+      let tag = cocok ? (h.status === "terlambat" && h.ketWaktu ? `+${h.ketWaktu.menit}m` : (h.status === "libur" && h.lib ? "" : s.label)) : "";
+      if (cocokPA) tag += (tag ? "<br>" : "") + `⏱ −${h.pulangAwal.menit}m`;
+      sel.push(`<button type="button" class="hariSel" style="${gaya}" onclick="pilihHariDetail('${h.tanggal}')" title="${formatTanggalIndo(h.tanggal)}${s ? " — " + s.label : ""}${h.pulangAwal ? " — Pulang awal " + h.pulangAwal.menit + " menit" : ""}">
+        ${h.hariKerja ? `<span class="titik"></span>` : ""}${h.d}${tag ? `<span class="tag">${tag}</span>` : ""}</button>`);
     });
 
     kalender = `
