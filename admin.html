@@ -26,6 +26,18 @@
     overflow-y: auto;
     background: var(--kertas);
   }
+  /* --- Detail pegawai (kalender kehadiran) --- */
+  .namaKlik { cursor:pointer; background:none; border:0; padding:0; text-align:left; font:inherit; color:var(--ijo-tua); font-weight:500; }
+  .namaKlik:hover { text-decoration:underline; }
+  .hariSel { position:relative; min-height:56px; border-radius:10px; padding:6px 7px; text-align:left; font-size:13px; font-weight:600; transition:opacity .15s ease, transform .1s ease; border:1px solid transparent; }
+  .hariSel:hover { transform:translateY(-1px); }
+  .hariSel .titik { position:absolute; top:6px; right:6px; width:7px; height:7px; border-radius:50%; background:currentColor; opacity:.55; }
+  .hariSel .tag { display:block; margin-top:2px; font-size:10px; font-weight:500; opacity:.9; line-height:1.15; }
+  @media (min-width:768px) { .hariSel { min-height:78px; } }
+  .chipFilter { display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:5px 11px; font-size:12px; font-weight:600; border:1.5px solid var(--kertas-gelap); background:white; color:var(--tinta-lembut); cursor:pointer; transition:all .15s ease; }
+  .chipFilter .kotak { width:11px; height:11px; border-radius:3px; display:inline-block; }
+  .chipFilter.nyala { color:var(--ijo-tua); }
+  .chipFilter.mati { opacity:.5; }
 </style>
 </head>
 <body class="min-h-screen">
@@ -152,6 +164,13 @@
         <p id="catatanEditWajah" class="hidden text-xs italic" style="color:var(--tinta-lembut)">
           Wajah lama tetap dipakai. Ambil/upload foto baru di bawah ini hanya jika ingin menggantinya.
         </p>
+
+        <div class="flex items-center gap-3 rounded-lg px-3 py-2" style="border:1px solid var(--kertas-gelap)">
+          <img id="previewFotoProfil" class="hidden h-12 w-12 shrink-0 rounded-full object-cover" style="border:2px solid var(--ijo)" alt="">
+          <p class="flex-1 text-xs" style="color:var(--tinta-lembut)"><b style="color:var(--ijo-tua)">Foto profil</b> (opsional) — tampil di detail kehadiran. Otomatis terisi dari foto wajah yang direkam, atau pilih foto lain di sini.</p>
+          <button type="button" onclick="document.getElementById('inputFotoProfil').click()" class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium" style="border:1px solid var(--ijo); color:var(--ijo)">Pilih Foto</button>
+        </div>
+        <input type="file" id="inputFotoProfil" accept="image/*" class="hidden" onchange="pilihFotoProfil(event)">
 
         <div id="pilihanMetodeWajah" class="grid grid-cols-2 gap-2">
           <button type="button" id="btnBukaKamera" onclick="bukaKameraAdmin()" class="rounded-lg border-2 border-dashed px-3 py-3 text-sm" style="border-color:var(--ijo); color:var(--ijo)">
@@ -343,6 +362,9 @@
   </div>
 </div>
 
+<!-- MODAL DETAIL PEGAWAI (kalender kehadiran) -->
+<div id="modalDetailPegawai" class="fixed inset-0 z-50 hidden flex-col overflow-y-auto" style="background:var(--kertas)" role="dialog" aria-modal="true"></div>
+
 <script src="assets/app.js?v=35"></script>
 <script>
 // Modal konfirmasi custom (menggantikan confirm() bawaan browser).
@@ -447,6 +469,9 @@ function ambilConfigAdmin() {
   return promiseConfigAdminSedangJalan;
 }
 let DESCRIPTOR_BARU = null;
+let FOTO_BARU = null;
+let DAFTAR_PEGAWAI_DASH = [];
+const DETAIL = { pegawai: null, bulan: 0, tahun: 0, config: null, rekapCache: {}, liburCache: {}, aktif: null, dipilih: null, seq: 0, data: null, memuat: false, galat: null };
 let STREAM_ADMIN = null;
 let JADWAL_STATE = [
   { label: "Senin - Kamis", hari: [1,2,3,4], jamBuka: "07:00", jamTutup: "16:00" },
@@ -621,6 +646,9 @@ function bukaFormEditPegawai(id) {
   document.getElementById("inputNip").value = p.nip || "";
   document.getElementById("inputJabatan").value = p.jabatan || "";
   document.getElementById("catatanEditWajah").classList.remove("hidden");
+  FOTO_BARU = null;
+  const pvFoto = document.getElementById("previewFotoProfil");
+  if (p.foto) { pvFoto.src = p.foto; pvFoto.classList.remove("hidden"); } else { pvFoto.classList.add("hidden"); }
   document.getElementById("formPegawai").classList.remove("hidden");
   document.getElementById("formPegawai").classList.add("flex");
   document.getElementById("formPegawai").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -635,6 +663,8 @@ function tutupFormPegawai() {
   document.getElementById("pilihanMetodeWajah").classList.remove("hidden");
   document.getElementById("previewWajah").classList.add("hidden");
   DESCRIPTOR_BARU = null;
+  FOTO_BARU = null;
+  document.getElementById("previewFotoProfil").classList.add("hidden");
   MODE_FORM = "tambah";
   EDIT_ID = null;
   document.getElementById("formPegawai").reset();
@@ -684,6 +714,7 @@ async function rekamWajahAdmin() {
   const preview = document.getElementById("previewWajah");
   preview.src = canvas.toDataURL("image/jpeg", 0.85);
   preview.classList.remove("hidden");
+  kecilkanFoto(preview.src).then(setFotoBaru).catch(() => {});
 
   matikanKamera(STREAM_ADMIN);
   document.getElementById("kameraAdminWrap").classList.add("hidden");
@@ -741,6 +772,7 @@ async function prosesUploadFoto(event) {
     const preview = document.getElementById("previewWajah");
     preview.src = img.src.startsWith("blob:") ? await blobUrlToDataUrl(file) : img.src;
     preview.classList.remove("hidden");
+    kecilkanFoto(preview.src).then(setFotoBaru).catch(() => {});
 
     document.getElementById("wajahTersimpanInfo").classList.remove("hidden");
     document.getElementById("wajahTersimpanInfo").classList.add("flex");
@@ -749,6 +781,52 @@ async function prosesUploadFoto(event) {
     document.getElementById("statusUploadFoto").classList.remove("flex");
     document.getElementById("pilihanMetodeWajah").classList.remove("hidden");
     err.textContent = "Gagal memproses foto: " + e.message;
+    err.classList.remove("hidden");
+  }
+}
+
+// Foto profil: dipotong persegi (bagian tengah-atas) & dikecilkan jadi 240px
+// JPEG supaya muat di 1 sel Google Sheets (batas 50.000 karakter) dan ringan dimuat.
+function kecilkanFoto(sumber, ukuran = 240) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      const s = Math.min(w, h);
+      const sx = (w - s) / 2;
+      const sy = (h - s) * 0.2; // condong ke atas supaya kepala tidak terpotong
+      const c = document.createElement("canvas");
+      c.width = c.height = ukuran;
+      c.getContext("2d").drawImage(img, sx, sy, s, s, 0, 0, ukuran, ukuran);
+      resolve(c.toDataURL("image/jpeg", 0.78));
+    };
+    img.onerror = reject;
+    img.src = sumber;
+  });
+}
+
+function setFotoBaru(dataUrl) {
+  FOTO_BARU = dataUrl;
+  const pv = document.getElementById("previewFotoProfil");
+  pv.src = dataUrl;
+  pv.classList.remove("hidden");
+}
+
+async function pilihFotoProfil(event) {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  const err = document.getElementById("errorFormPegawai");
+  if (!file.type.startsWith("image/")) {
+    err.textContent = "File yang dipilih bukan gambar (JPG/PNG).";
+    err.classList.remove("hidden");
+    return;
+  }
+  err.classList.add("hidden");
+  try {
+    setFotoBaru(await kecilkanFoto(await blobUrlToDataUrl(file)));
+  } catch (e) {
+    err.textContent = "Gagal memproses foto profil: " + e.message;
     err.classList.remove("hidden");
   }
 }
@@ -785,6 +863,7 @@ document.getElementById("formPegawai").addEventListener("submit", async (e) => {
       jabatan: document.getElementById("inputJabatan").value,
     };
     if (DESCRIPTOR_BARU) data.descriptor = DESCRIPTOR_BARU;
+    if (FOTO_BARU) data.foto = FOTO_BARU;
 
     if (MODE_FORM === "edit") {
       data.id = EDIT_ID;
@@ -1721,12 +1800,14 @@ async function muatDashboard() {
       <p class="font-mono text-xs uppercase tracking-wide" style="color:var(--tinta-lembut)">${label}</p>
       <p class="mt-1 font-display text-2xl font-semibold" style="color:${warna || "var(--ijo-tua)"}">${nilai}</p>
     </div>`;
-  const barChart = (label, nilai, nilaiMaks, tampilan, warna) => {
+  const barChart = (label, nilai, nilaiMaks, tampilan, warna, idPegawai) => {
     const persen = nilaiMaks > 0 ? Math.max(0, Math.min(100, (nilai / nilaiMaks) * 100)) : 0;
     return `
       <div class="mb-4 last:mb-0">
         <div class="mb-1.5 flex items-center justify-between text-sm">
-          <span style="color:var(--tinta-lembut)">${label}</span>
+          ${idPegawai
+            ? `<button type="button" class="namaKlik" onclick="bukaDetailPegawai('${idPegawai}')" title="Klik untuk lihat detail kehadiran">${label} <span style="color:var(--tinta-lembut); font-weight:400">›</span></button>`
+            : `<span style="color:var(--tinta-lembut)">${label}</span>`}
           <span class="font-mono font-semibold" style="color:${warna}">${tampilan}</span>
         </div>
         <div class="h-3 w-full overflow-hidden rounded-full" style="background:var(--kertas-gelap)">
@@ -1844,14 +1925,14 @@ async function muatDashboard() {
       });
       const persenHadir = hariKerjaList.length > 0 ? Math.round((masuk / hariKerjaList.length) * 1000) / 10 : 0;
       const persenEfektif = totalMenitKerjaBulan > 0 ? Math.round((menitEfektif / totalMenitKerjaBulan) * 1000) / 10 : 0;
-      return { nama: p.nama, jabatan: p.jabatan || "-", persenHadir, persenEfektif, alpa };
+      return { id: p.id, nama: p.nama, jabatan: p.jabatan || "-", persenHadir, persenEfektif, alpa };
     });
 
     slotPerforma.innerHTML = `
       <div class="rounded-xl p-4" style="border:1px solid var(--kertas-gelap); background:white">
         <h3 class="mb-3 font-display font-semibold" style="color:var(--ijo-tua)">Kehadiran per Pegawai — ${NAMA_BULAN[bulan - 1]} ${tahun}</h3>
         ${[...performa].sort((a, b) => a.persenHadir - b.persenHadir)
-          .map(x => barChart(escapeHtml(x.nama), x.persenHadir, 100, `${x.persenHadir}%`, warnaPersen(x.persenHadir)))
+          .map(x => barChart(escapeHtml(x.nama), x.persenHadir, 100, `${x.persenHadir}%`, warnaPersen(x.persenHadir), x.id))
           .join("")}
       </div>
       <p class="mt-3 font-mono text-xs" style="color:var(--tinta-lembut)">Data performa bulan berjalan dihitung dengan logika yang sama seperti tab Laporan Bulanan (${hariKerjaList.length} hari kerja, ${formatDurasiJam(totalMenitKerjaBulan)} jam kerja resmi bulan ${NAMA_BULAN[bulan - 1]} ${tahun}). Buka tab <b>Laporan Bulanan</b> untuk rincian per pegawai.</p>
@@ -1865,6 +1946,9 @@ async function muatDashboard() {
     ]);
     daftarPegawai = urutkanPegawaiKepalaDesaDulu(resPegawai.pegawaiList);
     rekapBulanIni = resRekap.rekap || [];
+    DAFTAR_PEGAWAI_DASH = daftarPegawai;
+    DETAIL.rekapCache = {};
+    DETAIL.rekapCache[`${tahun}-${bulan}`] = rekapBulanIni;
     renderHariIni();
   } catch (err) {
     document.getElementById("dashboardSlotHariIni").innerHTML = `<p class="text-sm" style="color:var(--merah-jaga)">${escapeHtml(err.message)}</p>`;
@@ -2148,6 +2232,305 @@ function cetakLaporanBulanan() {
     </html>
   `);
   win.document.close();
+}
+
+/* ============ DETAIL PEGAWAI: foto, kalender kehadiran, filter warna ============ */
+
+const JENIS_STATUS = {
+  hadir:      { label: "Hadir",        warna: "#2C6B4E", teks: "#FFFFFF" },
+  terlambat:  { label: "Terlambat",    warna: "#E0A526", teks: "#17352A" },
+  sakit:      { label: "Ijin Sakit",   warna: "#7B5EA7", teks: "#FFFFFF" },
+  dinas_luar: { label: "Dinas Luar",   warna: "#2F6DA3", teks: "#FFFFFF" },
+  lainnya:    { label: "Ijin Lainnya", warna: "#5E8F96", teks: "#FFFFFF" },
+  alpa:       { label: "Alpa",         warna: "#B4432F", teks: "#FFFFFF" },
+  libur:      { label: "Libur",        warna: "#CFC7AE", teks: "#17352A" },
+};
+const URUTAN_STATUS = ["hadir", "terlambat", "sakit", "dinas_luar", "lainnya", "alpa", "libur"];
+const NAMA_HARI_SINGKAT = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+const NAMA_HARI_PANJANG = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+
+function inisialNama(nama) {
+  return (nama || "?").trim().split(/\s+/).slice(0, 2).map(s => s[0]).join("").toUpperCase();
+}
+
+async function bukaDetailPegawai(id) {
+  const p = DAFTAR_PEGAWAI_DASH.find(x => x.id === id);
+  if (!p) return;
+  const waktu = waktuJakartaSaatIni();
+  DETAIL.pegawai = p;
+  DETAIL.bulan = waktu.bulan;
+  DETAIL.tahun = waktu.tahun;
+  DETAIL.aktif = new Set(URUTAN_STATUS);
+  DETAIL.dipilih = null;
+  const modal = document.getElementById("modalDetailPegawai");
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+  document.body.style.overflow = "hidden";
+  document.addEventListener("keydown", tutupDetailLewatEsc);
+  await muatDataDetail();
+}
+
+function tutupDetailLewatEsc(e) { if (e.key === "Escape") tutupDetailPegawai(); }
+
+function tutupDetailPegawai() {
+  const modal = document.getElementById("modalDetailPegawai");
+  modal.classList.add("hidden");
+  modal.classList.remove("flex");
+  modal.innerHTML = "";
+  document.body.style.overflow = "";
+  document.removeEventListener("keydown", tutupDetailLewatEsc);
+  DETAIL.seq++; // batalkan hasil request yang masih jalan
+}
+
+async function muatDataDetail() {
+  const seq = ++DETAIL.seq;
+  const { bulan, tahun, pegawai } = DETAIL;
+  const kunci = `${tahun}-${bulan}`;
+  DETAIL.dipilih = null;
+  DETAIL.galat = null;
+  DETAIL.memuat = !(DETAIL.config && DETAIL.liburCache[tahun] && DETAIL.rekapCache[kunci]);
+  renderDetailPegawai();
+  if (!DETAIL.memuat) return;
+  try {
+    const tugas = [];
+    if (!DETAIL.config) tugas.push(ambilConfigAdmin().then(r => { DETAIL.config = r.config; }));
+    if (!DETAIL.liburCache[tahun]) tugas.push(api.getLibur(tahun).then(r => { DETAIL.liburCache[tahun] = r.libur || []; }));
+    if (!DETAIL.rekapCache[kunci]) tugas.push(api.getRekapAbsen(TOKEN, { bulan, tahun }).then(r => { DETAIL.rekapCache[kunci] = r.rekap || []; }));
+    await Promise.all(tugas);
+  } catch (err) {
+    if (seq !== DETAIL.seq) return;
+    DETAIL.galat = err.message || "Gagal memuat data.";
+  }
+  if (seq !== DETAIL.seq) return;
+  DETAIL.memuat = false;
+  renderDetailPegawai();
+}
+
+// Mengubah data mentah (rekap + jadwal + libur) menjadi status per tanggal.
+function hitungDataBulanDetail() {
+  const { bulan, tahun, pegawai, config } = DETAIL;
+  const rekap = (DETAIL.rekapCache[`${tahun}-${bulan}`] || []).filter(r => r.pegawaiId === pegawai.id);
+  const peta = new Map();
+  rekap.forEach(r => {
+    if (!peta.has(r.tanggal)) peta.set(r.tanggal, { masuk: null, pulang: null, ijin: null });
+    peta.get(r.tanggal)[r.jenis] = r;
+  });
+  const libur = new Map((DETAIL.liburCache[tahun] || []).map(l => [l.tanggal, l]));
+  const hariIni = tanggalISOJakartaSaatIni();
+  const total = jumlahHariDalamBulan(bulan, tahun);
+  const hari = [];
+  for (let d = 1; d <= total; d++) {
+    const tanggal = `${tahun}-${String(bulan).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const hariIndex = new Date(tahun, bulan - 1, d).getDay();
+    const kelompok = config ? cariKelompokJadwal(config, hariIndex) : null;
+    const lib = libur.get(tanggal) || null;
+    const hariKerja = !!kelompok && !lib;
+    const rec = peta.get(tanggal) || null;
+    let status = null, ketWaktu = null;
+    if (rec && rec.ijin) {
+      const a = rec.ijin.alasan;
+      status = a === "sakit" ? "sakit" : a === "dinas_luar" ? "dinas_luar" : "lainnya";
+    } else if (rec && (rec.masuk || rec.pulang)) {
+      status = "hadir";
+      if (rec.masuk && kelompok) {
+        try {
+          const [jam, menit] = rec.masuk.jam.split(":").map(Number);
+          const ket = hitungKeteranganWaktu(kelompok, "masuk", { jam, menit });
+          if (ket && ket.tipe === "terlambat") { status = "terlambat"; ketWaktu = ket; }
+        } catch (e) {}
+      }
+    } else if (lib) {
+      status = "libur";
+    } else if (hariKerja && tanggal < hariIni) {
+      status = "alpa";
+    }
+    hari.push({ d, tanggal, hariIndex, hariKerja, status, rec, lib, kelompok, ketWaktu, hariIni: tanggal === hariIni });
+  }
+  return hari;
+}
+
+function setBulanDetail(delta) {
+  let b = DETAIL.bulan + delta, t = DETAIL.tahun;
+  if (b < 1) { b = 12; t--; }
+  if (b > 12) { b = 1; t++; }
+  DETAIL.bulan = b; DETAIL.tahun = t;
+  muatDataDetail();
+}
+function bulanIniDetail() {
+  const w = waktuJakartaSaatIni();
+  DETAIL.bulan = w.bulan; DETAIL.tahun = w.tahun;
+  muatDataDetail();
+}
+
+function toggleFilterDetail(kunci) {
+  const semua = DETAIL.aktif.size === URUTAN_STATUS.length;
+  if (kunci === "semua") DETAIL.aktif = new Set(URUTAN_STATUS);
+  else if (semua) DETAIL.aktif = new Set([kunci]);
+  else {
+    if (DETAIL.aktif.has(kunci)) DETAIL.aktif.delete(kunci); else DETAIL.aktif.add(kunci);
+    if (DETAIL.aktif.size === 0) DETAIL.aktif = new Set(URUTAN_STATUS);
+  }
+  renderDetailPegawai();
+}
+
+function pilihHariDetail(tanggal) {
+  DETAIL.dipilih = DETAIL.dipilih === tanggal ? null : tanggal;
+  renderDetailPegawai();
+}
+
+function renderPanelHariDetail(h) {
+  const s = h.status ? JENIS_STATUS[h.status] : null;
+  const tgl = `${NAMA_HARI_PANJANG[h.hariIndex]}, ${formatTanggalIndo(h.tanggal)}`;
+  const baris = [];
+  const kv = (k, v) => baris.push(`<div class="flex justify-between gap-4 py-1.5 text-sm" style="border-top:1px solid var(--kertas-gelap)"><span style="color:var(--tinta-lembut)">${k}</span><span class="text-right font-medium">${v}</span></div>`);
+  kv("Hari kerja", h.hariKerja ? "Ya" : "Bukan hari kerja");
+  if (h.lib) kv("Libur", escapeHtml(h.lib.keterangan || "Libur"));
+  if (h.rec && h.rec.ijin) {
+    kv("Ijin", escapeHtml(LABEL_ALASAN_IJIN[h.rec.ijin.alasan] || h.rec.ijin.alasan || "-"));
+    if (h.rec.ijin.keterangan) kv("Keterangan", escapeHtml(h.rec.ijin.keterangan));
+    kv("Diajukan pukul", escapeHtml(h.rec.ijin.jam || "-"));
+  } else if (h.rec) {
+    kv("Absen masuk", h.rec.masuk ? `${escapeHtml(h.rec.masuk.jam)} · ${escapeHtml(keteranganWaktuTeks(h.rec.masuk, DETAIL.config))}` : "Belum absen masuk");
+    kv("Absen pulang", h.rec.pulang ? `${escapeHtml(h.rec.pulang.jam)} · ${escapeHtml(keteranganWaktuTeks(h.rec.pulang, DETAIL.config))}` : "Belum absen pulang");
+    if (h.rec.masuk && h.rec.masuk.jarakMeter !== undefined && h.rec.masuk.jarakMeter !== "") kv("Jarak dari kantor", `${escapeHtml(String(h.rec.masuk.jarakMeter))} m`);
+  } else if (h.status === "alpa") {
+    kv("Keterangan", "Tidak ada absen maupun ijin");
+  } else if (h.hariKerja) {
+    kv("Keterangan", h.hariIni ? "Belum absen hari ini" : "Belum tiba");
+  }
+  return `
+    <div class="mt-4 rounded-2xl p-4" style="background:white; border:1px solid var(--kertas-gelap)">
+      <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <p class="font-display font-semibold" style="color:var(--ijo-tua)">${tgl}</p>
+        ${s ? `<span class="rounded-full px-3 py-1 text-xs font-semibold" style="background:${s.warna}; color:${s.teks}">${s.label}</span>` : ""}
+      </div>
+      ${baris.join("")}
+    </div>`;
+}
+
+function renderDetailPegawai() {
+  const modal = document.getElementById("modalDetailPegawai");
+  const p = DETAIL.pegawai;
+  if (!p || modal.classList.contains("hidden")) return;
+
+  const fotoHtml = p.foto
+    ? `<img src="${p.foto}" alt="${escapeHtml(p.nama)}" class="h-44 w-44 rounded-3xl object-cover shadow-md md:h-56 md:w-56" style="border:4px solid white">`
+    : `<div class="flex h-44 w-44 items-center justify-center rounded-3xl font-display text-5xl font-semibold shadow-md md:h-56 md:w-56" style="background:var(--ijo-tua); color:var(--kertas); border:4px solid white">${escapeHtml(inisialNama(p.nama))}</div>`;
+
+  let kalender = "", ringkasan = "", chips = "", panelHari = "";
+
+  if (DETAIL.memuat) {
+    kalender = `<p class="py-16 text-center text-sm" style="color:var(--tinta-lembut)">Memuat data kehadiran…</p>`;
+  } else if (DETAIL.galat) {
+    kalender = `<div class="py-12 text-center"><p class="mb-3 text-sm" style="color:var(--merah-jaga)">${escapeHtml(DETAIL.galat)}</p>
+      <button onclick="muatDataDetail()" class="rounded-lg px-4 py-2 text-sm font-medium" style="background:var(--ijo-tua); color:var(--kertas)">Coba Lagi</button></div>`;
+  } else {
+    const hari = hitungDataBulanDetail();
+    const hitung = {}; URUTAN_STATUS.forEach(k => hitung[k] = 0);
+    hari.forEach(h => { if (h.status) hitung[h.status]++; });
+    const totalHariKerja = hari.filter(h => h.hariKerja).length;
+    const hadirTotal = hitung.hadir + hitung.terlambat;
+    const ijinTotal = hitung.sakit + hitung.dinas_luar + hitung.lainnya;
+    const persen = totalHariKerja > 0 ? Math.round((hadirTotal / totalHariKerja) * 1000) / 10 : 0;
+    const warnaPersen = persen >= 90 ? "var(--ijo-tua)" : persen >= 75 ? "var(--emas-padi)" : "var(--merah-jaga)";
+
+    const kotakRingkas = (label, nilai, warna) => `
+      <div class="rounded-xl px-3 py-2.5" style="background:white; border:1px solid var(--kertas-gelap)">
+        <p class="font-mono text-[10px] uppercase tracking-wide" style="color:var(--tinta-lembut)">${label}</p>
+        <p class="font-display text-xl font-semibold" style="color:${warna || "var(--ijo-tua)"}">${nilai}</p>
+      </div>`;
+    ringkasan = `
+      <div class="mt-5 grid w-full grid-cols-2 gap-2">
+        ${kotakRingkas("Hari kerja", totalHariKerja)}
+        ${kotakRingkas("Hadir", hadirTotal)}
+        ${kotakRingkas("Terlambat", hitung.terlambat, "#B8841A")}
+        ${kotakRingkas("Ijin", ijinTotal, "#7B5EA7")}
+        ${kotakRingkas("Alpa", hitung.alpa, "var(--merah-jaga)")}
+        ${kotakRingkas("Kehadiran", persen + "%", warnaPersen)}
+      </div>`;
+
+    const semuaAktif = DETAIL.aktif.size === URUTAN_STATUS.length;
+    chips = `
+      <button type="button" class="chipFilter ${semuaAktif ? "nyala" : ""}" onclick="toggleFilterDetail('semua')" style="${semuaAktif ? "border-color:var(--ijo-tua); background:var(--ijo-tua); color:var(--kertas)" : ""}">Semua</button>
+      ${URUTAN_STATUS.map(k => {
+        const s = JENIS_STATUS[k];
+        const nyala = DETAIL.aktif.has(k);
+        return `<button type="button" class="chipFilter ${nyala ? "nyala" : "mati"}" onclick="toggleFilterDetail('${k}')" style="${nyala ? `border-color:${s.warna}` : ""}">
+          <span class="kotak" style="background:${s.warna}"></span>${s.label}<span class="font-mono" style="opacity:.7">${hitung[k]}</span></button>`;
+      }).join("")}`;
+
+    // Kalender: minggu dimulai Senin
+    const offset = (hari[0].hariIndex + 6) % 7;
+    const sel = [];
+    for (let i = 0; i < offset; i++) sel.push(`<div></div>`);
+    hari.forEach(h => {
+      const s = h.status ? JENIS_STATUS[h.status] : null;
+      const cocok = s && DETAIL.aktif.has(h.status);
+      let gaya;
+      if (cocok) gaya = `background:${s.warna}; color:${s.teks}`;
+      else if (s) gaya = `background:white; color:var(--tinta-lembut); opacity:.35; border-color:var(--kertas-gelap)`;
+      else if (h.hariKerja) gaya = `background:white; color:var(--ijo-tua); border:1px dashed #B9B198`;
+      else gaya = `background:rgba(232,225,206,.45); color:var(--tinta-lembut)`;
+      if (h.hariIni) gaya += `; box-shadow:0 0 0 2px var(--ijo-tua)`;
+      if (DETAIL.dipilih === h.tanggal) gaya += `; outline:3px solid var(--emas-padi); outline-offset:1px`;
+      const tag = cocok ? (h.status === "terlambat" && h.ketWaktu ? `+${h.ketWaktu.menit}m` : (h.status === "libur" && h.lib ? "" : s.label)) : "";
+      sel.push(`<button type="button" class="hariSel" style="${gaya}" onclick="pilihHariDetail('${h.tanggal}')" title="${formatTanggalIndo(h.tanggal)}${s ? " — " + s.label : ""}">
+        ${h.hariKerja ? `<span class="titik"></span>` : ""}${h.d}${tag ? `<span class="tag">${escapeHtml(tag)}</span>` : ""}</button>`);
+    });
+
+    kalender = `
+      <div class="grid grid-cols-7 gap-1.5 md:gap-2">
+        ${NAMA_HARI_SINGKAT.map((n, i) => `<div class="pb-1 text-center font-mono text-[11px] uppercase tracking-wide" style="color:${i >= 5 ? "var(--merah-jaga)" : "var(--tinta-lembut)"}">${n}</div>`).join("")}
+        ${sel.join("")}
+      </div>
+      <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]" style="color:var(--tinta-lembut)">
+        <span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ijo-tua);opacity:.6"></span>Titik = hari kerja</span>
+        <span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:14px;height:14px;border-radius:4px;border:1px dashed #B9B198;background:white"></span>Hari kerja belum tiba / belum absen</span>
+        <span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:14px;height:14px;border-radius:4px;box-shadow:0 0 0 2px var(--ijo-tua)"></span>Hari ini</span>
+      </div>`;
+
+    const hSel = DETAIL.dipilih ? hari.find(h => h.tanggal === DETAIL.dipilih) : null;
+    panelHari = hSel ? renderPanelHariDetail(hSel)
+      : `<p class="mt-4 text-center text-xs italic" style="color:var(--tinta-lembut)">Klik salah satu tanggal untuk melihat rincian jam masuk, pulang, atau ijin.</p>`;
+  }
+
+  modal.innerHTML = `
+    <div class="sticky top-0 z-10 flex items-center justify-between px-5 py-3 md:px-10" style="background:var(--ijo-tua); color:var(--kertas)">
+      <div>
+        <p class="font-mono text-[10px] uppercase tracking-widest" style="opacity:.7">Detail Kehadiran</p>
+        <h2 class="font-display text-lg font-semibold">${escapeHtml(p.nama)}</h2>
+      </div>
+      <button type="button" onclick="tutupDetailPegawai()" class="rounded-lg px-4 py-2 text-sm font-semibold" style="background:rgba(255,255,255,.14)">✕ Tutup</button>
+    </div>
+
+    <div class="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-5 py-6 md:grid-cols-[300px_1fr] md:gap-10 md:px-10 md:py-10">
+      <aside class="flex flex-col items-center text-center md:items-center">
+        ${fotoHtml}
+        <h3 class="mt-5 font-display text-2xl font-semibold" style="color:var(--ijo-tua)">${escapeHtml(p.nama)}</h3>
+        <p class="mt-1 text-sm font-medium" style="color:var(--emas-padi)">${escapeHtml(p.jabatan || "—")}</p>
+        <p class="mt-0.5 font-mono text-xs" style="color:var(--tinta-lembut)">${escapeHtml(p.nip || "tanpa NIP")}</p>
+        ${ringkasan}
+      </aside>
+
+      <section>
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="setBulanDetail(-1)" class="h-9 w-9 rounded-lg text-lg" style="background:white; border:1px solid var(--kertas-gelap)" aria-label="Bulan sebelumnya">‹</button>
+            <h3 class="min-w-[9.5rem] text-center font-display text-lg font-semibold" style="color:var(--ijo-tua)">${NAMA_BULAN[DETAIL.bulan - 1]} ${DETAIL.tahun}</h3>
+            <button type="button" onclick="setBulanDetail(1)" class="h-9 w-9 rounded-lg text-lg" style="background:white; border:1px solid var(--kertas-gelap)" aria-label="Bulan berikutnya">›</button>
+          </div>
+          <button type="button" onclick="bulanIniDetail()" class="rounded-lg px-3 py-2 text-xs font-medium" style="background:white; border:1px solid var(--kertas-gelap); color:var(--ijo-tua)">Bulan ini</button>
+        </div>
+
+        <div class="mb-4 flex flex-wrap gap-2">${chips}</div>
+
+        <div class="rounded-2xl p-3 md:p-4" style="background:var(--kertas); border:1px solid var(--kertas-gelap)">
+          ${kalender}
+        </div>
+        ${panelHari}
+      </section>
+    </div>`;
+  modal.scrollTop = modal.scrollTop; // pertahankan posisi gulir saat render ulang
 }
 
 function escapeHtml(str) {
