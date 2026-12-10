@@ -435,12 +435,53 @@ init();
 
 /* ============================ Alur absen ============================ */
 
+/* Ambil lokasi dengan GPS akurat.
+   Masalah sebelumnya: browser sering langsung memberi posisi pertama yang kasar
+   (dari WiFi/menara seluler, akurasi ±200 m) sehingga jarak terbaca ~208 m.
+   Solusi: pantau terus (watchPosition, high accuracy, tanpa cache) sampai akurasi
+   cukup bagus, atau sampai batas waktu lalu pakai titik yang paling akurat. */
+function ambilLokasiAkurat({ akurasiTarget = 25, batasWaktuMs = 20000, onProgress } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) { reject({ code: 0, message: "Perangkat tidak mendukung lokasi" }); return; }
+    let terbaik = null, selesai = false, watchId = null, timer = null;
+    const akhiri = (fn) => {
+      if (selesai) return;
+      selesai = true;
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      clearTimeout(timer);
+      fn();
+    };
+    timer = setTimeout(() => akhiri(() => {
+      if (terbaik) resolve(terbaik);
+      else reject({ code: 3, message: "Timeout mengambil lokasi" });
+    }), batasWaktuMs);
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const loc = { lat: pos.coords.latitude, lon: pos.coords.longitude, akurasi: pos.coords.accuracy };
+        if (!terbaik || loc.akurasi < terbaik.akurasi) terbaik = loc;
+        if (onProgress) onProgress(terbaik);
+        if (terbaik.akurasi <= akurasiTarget) akhiri(() => resolve(terbaik));
+      },
+      (err) => {
+        if (err.code === 1) akhiri(() => reject(err)); // izin ditolak
+        // error lain (sinyal hilang sesaat): tunggu sampai batas waktu
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: batasWaktuMs }
+    );
+  });
+}
+
 async function mulaiCekLokasi(jenisAbsen) {
   JENIS = jenisAbsen;
   document.getElementById("teksMemuat").textContent = "Memeriksa lokasi Anda…";
   tampilkan("stateMemuat");
   try {
-    const loc = await ambilLokasiSaatIni();
+    const loc = await ambilLokasiAkurat({
+      onProgress: (l) => {
+        document.getElementById("teksMemuat").textContent =
+          `Mencari sinyal GPS yang akurat… (akurasi saat ini ±${Math.round(l.akurasi)} m)`;
+      },
+    });
     LOKASI = loc;
 
     if (CONFIG.lat == null || CONFIG.lon == null || isNaN(CONFIG.lat) || isNaN(CONFIG.lon)) {
@@ -467,7 +508,9 @@ async function mulaiCekLokasi(jenisAbsen) {
       "Lokasi di luar jangkauan kantor",
       kemungkinanSalahKonfig
         ? `Jarak terhitung ${Math.round(d).toLocaleString("id-ID")} meter — ini tidak wajar dan kemungkinan besar koordinat kantor di Panel Admin belum diatur dengan benar. Mohon informasikan ke admin untuk mengecek ulang di menu Jadwal & Lokasi.`
-        : `Jarak Anda ${Math.round(d)} meter dari kantor. Absen hanya berlaku dalam radius ${CONFIG.radiusMeter} meter.`,
+        : (loc.akurasi > 50
+            ? `Sinyal GPS kurang akurat (±${Math.round(loc.akurasi)} m) sehingga jarak terbaca ${Math.round(d)} m dari kantor. Aktifkan "Lokasi akurasi tinggi"/GPS, pindah ke tempat terbuka atau dekat jendela, tunggu beberapa detik, lalu tekan Coba Lagi.`
+            : `Jarak Anda ${Math.round(d)} meter dari kantor. Absen hanya berlaku dalam radius ${CONFIG.radiusMeter} meter.`),
       () => mulaiCekLokasi(JENIS)
     );
     document.getElementById("detailGagal").textContent =
@@ -476,7 +519,7 @@ async function mulaiCekLokasi(jenisAbsen) {
   } catch (err) {
     tampilkanGagal(
       "Lokasi di luar jangkauan kantor",
-      err.code === 1 ? "Izin lokasi ditolak. Aktifkan GPS/izin lokasi untuk melanjutkan absen." : "Gagal mengambil lokasi. Pastikan GPS aktif dan coba lagi.",
+      err.code === 1 ? "Izin lokasi ditolak. Aktifkan GPS/izin lokasi untuk melanjutkan absen." : "Gagal mendapatkan sinyal GPS. Pastikan GPS/lokasi aktif (mode akurasi tinggi), berada di tempat terbuka, lalu coba lagi.",
       () => mulaiCekLokasi(JENIS)
     );
   }
