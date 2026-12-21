@@ -38,6 +38,8 @@
   .chipFilter .kotak { width:11px; height:11px; border-radius:3px; display:inline-block; }
   .chipFilter.nyala { color:var(--ijo-tua); }
   .chipFilter.mati { opacity:.5; }
+  .btnDetail { cursor:pointer; border-radius:999px; padding:2px 10px; font-size:11px; font-weight:600; line-height:1.5; color:var(--ijo-tua); background:white; border:1px solid var(--ijo); transition:all .15s ease; white-space:nowrap; }
+  .btnDetail:hover { background:var(--ijo-tua); color:var(--kertas); }
 </style>
 </head>
 <body class="min-h-screen">
@@ -1805,9 +1807,10 @@ async function muatDashboard() {
     return `
       <div class="mb-4 last:mb-0">
         <div class="mb-1.5 flex items-center justify-between text-sm">
-          ${idPegawai
-            ? `<button type="button" class="namaKlik" onclick="bukaDetailPegawai('${idPegawai}')" title="Klik untuk lihat detail kehadiran">${label} <span style="color:var(--tinta-lembut); font-weight:400">›</span></button>`
-            : `<span style="color:var(--tinta-lembut)">${label}</span>`}
+          <span class="flex items-center gap-2">
+            <span style="color:var(--tinta-lembut)">${label}</span>
+            ${idPegawai ? `<button type="button" class="btnDetail" onclick="bukaDetailPegawai('${idPegawai}')">📅 Lihat Detail</button>` : ""}
+          </span>
           <span class="font-mono font-semibold" style="color:${warna}">${tampilan}</span>
         </div>
         <div class="h-3 w-full overflow-hidden rounded-full" style="background:var(--kertas-gelap)">
