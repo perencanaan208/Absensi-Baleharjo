@@ -656,7 +656,7 @@ async function loopDeteksiWajah() {
   const video = document.getElementById("video");
   const bingkai = document.getElementById("kameraBingkai");
   const label = document.getElementById("labelKamera");
-  const AMBANG_STABIL_MS = 900; // wajah harus terdeteksi terus-menerus sekian ms
+  const AMBANG_STABIL_MS = 500; // wajah harus terdeteksi terus-menerus sekian ms
   // sebelum dianggap "siap", supaya tidak salah pemicu karena gerakan
   // sekilas (mis. baru mengangkat HP, atau ada orang lewat di belakang).
   let waktuMulaiStabil = null;
@@ -683,7 +683,7 @@ async function loopDeteksiWajah() {
         }
       } catch {}
     }
-    await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 100));
   }
 }
 
@@ -762,6 +762,45 @@ async function jalankanLiveness(video, label, cocok) {
   return false;
 }
 
+// Pencocokan wajah: batas 0.55 (sedikit lebih longgar dari 0.5; batas standar pustaka 0.6)
+// plus syarat kandidat terbaik harus jelas lebih dekat daripada kandidat kedua,
+// supaya tidak tertukar dengan pegawai lain.
+const AMBANG_COCOK = 0.55;
+const SELISIH_MIN = 0.04;
+
+function cocokkanWajahToleran(descriptor, daftar) {
+  let terbaik = null, jarak1 = Infinity, jarak2 = Infinity;
+  for (const p of daftar) {
+    if (!p.descriptor || p.descriptor.length === 0) continue;
+    const d = faceapi.euclideanDistance(descriptor, new Float32Array(p.descriptor));
+    if (d < jarak1) { jarak2 = jarak1; jarak1 = d; terbaik = p; }
+    else if (d < jarak2) { jarak2 = d; }
+  }
+  if (terbaik && jarak1 <= AMBANG_COCOK && (jarak2 - jarak1) >= SELISIH_MIN) {
+    return { pegawai: terbaik, jarak: jarak1 };
+  }
+  return null;
+}
+
+async function kenaliWajahBeberapaFrame(video, daftar, label, maksMs = 6000) {
+  const mulai = Date.now();
+  let adaWajah = false, percobaan = 0;
+  while (Date.now() - mulai < maksMs) {
+    percobaan++;
+    const hasil = await deteksiSatuWajah(video);
+    if (hasil) {
+      adaWajah = true;
+      const cocok = cocokkanWajahToleran(Array.from(hasil.descriptor), daftar);
+      if (cocok) return { cocok, adaWajah };
+      label.textContent = `Memverifikasi wajah… (percobaan ${percobaan}, tetap hadap kamera)`;
+    } else {
+      label.textContent = "Wajah belum terbaca jelas, hadap lurus ke kamera…";
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return { cocok: null, adaWajah };
+}
+
 async function verifikasiOtomatis() {
   LOOP_DETEKSI = false;
   const ring = document.getElementById("ringVerifikasi");
@@ -777,37 +816,32 @@ async function verifikasiOtomatis() {
   const tungguSapuanCincin = new Promise((resolve) => setTimeout(resolve, 1700));
   try {
     const video = document.getElementById("video");
-    const hasilDeteksi = await deteksiSatuWajah(video);
-    if (!hasilDeteksi) {
-      matikanKamera(STREAM);
-      tampilkanGagal("Verifikasi tidak berhasil", "Wajah tidak terdeteksi dengan jelas. Pastikan pencahayaan cukup.", () => mulaiKamera());
-      return;
-    }
-    const descriptor = Array.from(hasilDeteksi.descriptor);
-    // Biasanya sudah selesai dimuat sejak halaman dibuka (lihat init()) —
-    // jadi baris ini normalnya tidak menunggu jaringan sama sekali di sini,
-    // tepat saat pegawai sedang buru-buru absen.
+    // Daftar pegawai biasanya sudah dipramuat sejak halaman dibuka (tidak menunggu jaringan).
     let hasilPegawai = PRAMUAT_PEGAWAI_PROMISE ? await PRAMUAT_PEGAWAI_PROMISE : null;
-    if (!hasilPegawai) hasilPegawai = await api.getPegawaiUntukAbsen(); // fallback kalau pramuat gagal/belum sempat jalan
-    const cocok = cocokkanWajah(descriptor, hasilPegawai.pegawaiList);
+    if (!hasilPegawai) hasilPegawai = await api.getPegawaiUntukAbsen();
 
+    // Kenali wajah dari BEBERAPA frame (bukan satu jepretan) dan berhenti begitu ada yang cocok.
+    // Satu frame yang buram/kurang cahaya tidak lagi menggagalkan seluruh verifikasi,
+    // dan kamera tidak dimatikan-dinyalakan ulang di antara percobaan.
+    const { cocok, adaWajah } = await kenaliWajahBeberapaFrame(video, hasilPegawai.pegawaiList, label);
     if (!cocok) {
       matikanKamera(STREAM);
-      tampilkanGagal("Verifikasi tidak berhasil", "Wajah tidak dikenali sebagai pegawai terdaftar. Hubungi admin jika Anda pegawai aktif.", () => mulaiKamera());
+      tampilkanGagal(
+        "Verifikasi tidak berhasil",
+        adaWajah
+          ? "Wajah belum cocok dengan data pegawai. Hadapkan wajah lurus ke kamera, lepas masker/kacamata gelap, dan cari tempat yang lebih terang (jangan membelakangi cahaya). Jika terus gagal, hubungi admin untuk merekam ulang wajah."
+          : "Wajah tidak terdeteksi dengan jelas. Pastikan pencahayaan cukup dan wajah menghadap kamera.",
+        () => mulaiKamera()
+      );
       return;
     }
 
-    // Ambil status absen hari ini SEBELUM mencatat, untuk beri pesan yang
-    // jelas kalau urutannya tidak valid (mis. pulang sebelum masuk, atau
-    // sudah ijin tapi coba absen). Validasi utama tetap dilakukan di server.
-    let statusHariIni = { masuk: null, pulang: null, ijin: null };
-    try {
-      const resStatus = await api.getStatusHariIni(cocok.pegawai.id);
-      statusHariIni = resStatus.status;
-    } catch (e) {
-      // Kalau gagal ambil status (mis. koneksi), tetap lanjut — server akan
-      // tetap menolak kalau memang tidak valid.
-    }
+    // Ambil status hari ini & jalankan tantangan wajah-hidup (jika aktif) BERSAMAAN,
+    // supaya waktu tunggu server tidak menambah lama.
+    const pStatus = api.getStatusHariIni(cocok.pegawai.id).then(r => r.status).catch(() => null);
+    const pHidup = livenessDiaktifkan() ? jalankanLiveness(video, label, cocok) : Promise.resolve(true);
+    const [statusHasil, hidup] = await Promise.all([pStatus, pHidup]);
+    const statusHariIni = statusHasil || { masuk: null, pulang: null, ijin: null };
 
     if (statusHariIni.ijin && (JENIS === "masuk" || JENIS === "pulang")) {
       matikanKamera(STREAM);
@@ -834,22 +868,14 @@ async function verifikasiOtomatis() {
       tampilkanGagal("Sudah absen pulang", `Anda sudah absen pulang hari ini pukul ${statusHariIni.pulang.jam}.`, () => kembaliAwal());
       return;
     }
-
-    // Identitas & validitas sudah terkonfirmasi otomatis lewat cincin hijau.
-    // Simpan hasilnya, lalu serahkan langkah terakhir (mencatat ke server)
-    // ke tombol "Catat Absen" — supaya pegawai tetap punya kendali kapan
-    // datanya benar-benar disimpan.
-    if (livenessDiaktifkan()) {
-      const hidup = await jalankanLiveness(video, label, cocok);
-      if (!hidup) {
-        matikanKamera(STREAM);
-        tampilkanGagal(
-          "Verifikasi tidak berhasil",
-          "Gerakan tengok kepala tidak terdeteksi. Pastikan wajah Anda langsung (bukan foto/layar), pencahayaan cukup, lalu coba lagi.",
-          () => mulaiKamera()
-        );
-        return;
-      }
+    if (!hidup) {
+      matikanKamera(STREAM);
+      tampilkanGagal(
+        "Verifikasi tidak berhasil",
+        "Gerakan tengok kepala tidak terdeteksi. Pastikan wajah Anda langsung (bukan foto/layar), pencahayaan cukup, lalu coba lagi.",
+        () => mulaiKamera()
+      );
+      return;
     }
 
     HASIL_VERIFIKASI = { cocok, statusHariIni };
